@@ -1118,6 +1118,7 @@ vyRouter.get('/arende/:identifier', async (req, res) => {
         kort,
         // AK 3: kundens läge. Utan koppling slås CRM inte upp; ett uppslag utan svar ger null.
         crm: crmUtfall,
+        crmLage: crmSvar,
         namnda,
         // Story 11.5: dokumentindexet ur cachen ovan, för referenserna och dokumenten på kortet.
         index,

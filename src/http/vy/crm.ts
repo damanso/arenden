@@ -1,7 +1,7 @@
 // CRM-kopplingen i vyn (Davids precisering 19/8). Enda modulen i ärendeplattformen
-// som rör redovisningen — och den LÄSER bara, med två lässignaturer.
+// som rör redovisningen — och den LÄSER bara, med fyra lässignaturer.
 //
-// FEM invarianter, som granskaren kan läsa av rakt här:
+// SEX invarianter, som granskaren kan läsa av rakt här:
 //   1. TOKENET STANNAR I PROCESSEN. Bas-URL, company-id och agent-token läses
 //      server-side ur SAMMA konfigfil som crm_ingest.py använder
 //      (~/.hermes/redovisning-mcp.json). Tokenet skrivs aldrig i HTML, i en
@@ -10,13 +10,16 @@
 //   2. CRM FÅR ALDRIG SÄNKA ÄRENDESIDAN (KRAV-3). 3 s timeout per hämtning och
 //      EN try/catch runt allt: saknad konfigfil, trasig JSON, stängd port,
 //      HTTP-fel eller oparsebart svar ger samma sak — null, som blir
-//      fallbacktexten i kortet. Inget fel propagerar till sidan.
-//   3. INGEN SKRIVNING. Bara crm_relation_state och list_crm_commitments, båda
-//      läsande. Vyn förblir ren läsyta; kortet är GET-renderat.
+//      fallbacktexten i kortet. Fångsten omfattar hela uppslaget; en avvisad ny
+//      läsning gör bara sitt eget fält null. Inget fel propagerar till sidan.
+//   3. INGEN SKRIVNING. Fyra läsande actions ur CRM_UPPSLAG.
+//      Vyn förblir ren läsyta; kortet är GET-renderat.
 //   4. BARA REDOVISNINGENS ID (B-08). hamtaCrm slår upp en koppling bara när
 //      källan är CRM_KALLA; en annan källa ger inget uppslag och ingen räkning.
 //   5. En saknad valfri koppling skiljs från ett uppslag utan svar med en
 //      läsrättsprövning utan innehållsläsning (FR-25, Story 9.5).
+//   6. TILLÅTELSELISTOR. Tolkarna bygger nya objekt; mailtext, avsändare och
+//      belopp förs aldrig vidare. Mailrubriken är bara ämnet före avgränsaren.
 import { access, readFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { config } from '../../config.js';
@@ -65,7 +68,25 @@ const TTL_OK_MS = 5 * 60_000;
 const TTL_FEL_MS = 30_000;
 
 /** Organisationens sida i redovisningens vy: /app/c/<companyId>/relations/<orgId>. */
-const CRM_VY_BAS = 'https://david-brain.tail743706.ts.net:8444';
+export const CRM_VY_BAS = 'https://david-brain.tail743706.ts.net:8444';
+
+/** D-3, D-4 (Story 11.8): de fyra beslutade läsningarna och deras fasta indata. */
+export const CRM_UPPSLAG = Object.freeze({
+  relation: Object.freeze({ action: 'crm_relation_state', indata: Object.freeze({}) }),
+  ataganden: Object.freeze({ action: 'list_crm_commitments', indata: Object.freeze({ status: 'open' }) }),
+  uppdrag: Object.freeze({ action: 'list_projects', indata: Object.freeze({}) }),
+  mail: Object.freeze({ action: 'get_crm_thread', indata: Object.freeze({ filter: 'kontakt', limit: 60 }) }),
+});
+
+type Crmaction = (typeof CRM_UPPSLAG)[keyof typeof CRM_UPPSLAG]['action'];
+const actionraknare: Record<Crmaction, number> = {
+  crm_relation_state: 0, list_crm_commitments: 0, list_projects: 0, get_crm_thread: 0,
+};
+
+/** En kopia så att instrumenteringen inte kan ändras av anroparen. */
+export function crmAnropPerAction(): Record<Crmaction, number> {
+  return { ...actionraknare };
+}
 
 interface Konf {
   bas: string;
@@ -102,7 +123,8 @@ export function crmAnrop(): number {
 }
 
 /** POST <bas>/api/companies/<bolag>/actions/<action> — samma mönster som portfolj.py. */
-async function anropa(konf: Konf, action: string, input: unknown): Promise<unknown> {
+async function anropa(konf: Konf, action: Crmaction, input: unknown): Promise<unknown> {
+  actionraknare[action] += 1;
   const svar = await fetch(`${konf.bas}/api/companies/${konf.bolag}/actions/${action}`, {
     method: 'POST',
     headers: {
@@ -133,11 +155,33 @@ export interface Atagande {
   due_date: string | null;
 }
 
+export interface Mailtrad {
+  id: string;
+  rubrik: string;
+  datum: string | null;
+  privat: boolean;
+  lank: string;
+}
+
+export interface Kunduppdrag {
+  id: string;
+  namn: string;
+  status: string | null;
+  lank: string;
+}
+
+export interface Crmlista<T> {
+  poster: T[];
+  okanda: number;
+}
+
 export interface CrmLage {
   bolag: string;
   /** null = organisationen är mappad men finns ännu inte i CRM. */
   relation: Relation | null;
   ataganden: Atagande[];
+  mailtradar: Crmlista<Mailtrad> | null;
+  uppdrag: Crmlista<Kunduppdrag> | null;
 }
 
 function somRelation(rad: unknown, kundId: string): Relation | null {
@@ -174,6 +218,54 @@ function somAtaganden(ra: unknown, orgId: string): Atagande[] {
   return ut;
 }
 
+/** Bara mailkontaktpunkter ur Gmail med ett avskiljbart ämne får en rad på kortet. */
+export function somMailtradar(rader: unknown, relation: Relation, bolag: string): Crmlista<Mailtrad> | null {
+  if (!Array.isArray(rader)) return null;
+  const ut: Crmlista<Mailtrad> = { poster: [], okanda: 0 };
+  const lank = `${CRM_VY_BAS}/app/c/${encodeURIComponent(bolag)}/relations/${encodeURIComponent(relation.organization_id)}`;
+  for (const rad of rader) {
+    const r = objekt(rad);
+    if (r === null || r['kind'] !== 'interaction' || r['tag'] !== 'email') continue;
+    const id = strang(r['ref_id']);
+    const titel = strang(r['title']);
+    const avgransare = titel?.indexOf(' —') ?? -1;
+    const rubrik = titel !== null && avgransare >= 0 ? titel.slice(0, avgransare).trim() : '';
+    if (id === null || r['source_system'] !== 'gmail' || rubrik === '' || titel?.trimStart().startsWith('—')) {
+      ut.okanda += 1;
+      continue;
+    }
+    const at = r['at'];
+    const datum = typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(at)
+      ? at.slice(0, 10) : null;
+    ut.poster.push({ id, rubrik, datum, privat: false, lank });
+  }
+  return ut;
+}
+
+/** ID mot ID, med en tillåtelselista som lämnar alla belopp utanför. */
+export function somKunduppdrag(rader: unknown, kundId: string, bolag: string): Crmlista<Kunduppdrag> | null {
+  if (!Array.isArray(rader)) return null;
+  const ut: Crmlista<Kunduppdrag> = { poster: [], okanda: 0 };
+  for (const rad of rader) {
+    const r = objekt(rad);
+    if (r === null || r['customer_id'] !== kundId) continue;
+    const id = strang(r['id']);
+    const namn = strang(r['name']);
+    if (id === null || namn === null) {
+      ut.okanda += 1;
+      continue;
+    }
+    const lank = `${CRM_VY_BAS}/app/c/${encodeURIComponent(bolag)}/projects/${encodeURIComponent(id)}`;
+    ut.poster.push({ id, namn, status: strang(r['status']), lank });
+  }
+  return ut;
+}
+
+/** Även ett delvis misslyckat uppslag ska prövas igen efter 30 s. */
+export function cachetid(lage: CrmLage | null): number {
+  return lage === null || lage.mailtradar === null || lage.uppdrag === null ? TTL_FEL_MS : TTL_OK_MS;
+}
+
 interface Post {
   tid: number;
   lage: CrmLage | null;
@@ -188,6 +280,7 @@ const cache = new Map<string, Post>();
 export function nollstallCrmCache(): void {
   cache.clear();
   anropsraknare = 0;
+  for (const action of Object.keys(actionraknare) as Crmaction[]) actionraknare[action] = 0;
 }
 
 /** B-08: den enda källa vars kund_id CRM-uppslaget kan tolka (redovisningens customers.id). */
@@ -217,27 +310,43 @@ export async function hamtaCrm(koppling: CrmKoppling): Promise<CrmLage | null | 
   const kundId = koppling.kund_id;
   const nu = Date.now();
   const post = cache.get(kundId);
-  if (post && nu - post.tid < (post.lage === null ? TTL_FEL_MS : TTL_OK_MS)) return post.lage;
+  if (post && nu - post.tid < cachetid(post.lage)) return post.lage;
 
   let lage: CrmLage | null = null;
   try {
     anropsraknare += 1;
     const konf = await lasKonf();
-    // Båda läsningarna samtidigt — sidan väntar på den långsammaste, inte på summan.
-    const [relationer, ataganden] = await Promise.all([
-      anropa(konf, 'crm_relation_state', {}),
-      anropa(konf, 'list_crm_commitments', { status: 'open' }),
+    // Steg 1 inväntar även avvisade läsningar; bara de nya fälten får fallera var för sig.
+    const [relationer, ataganden, uppdrag] = await Promise.allSettled([
+      anropa(konf, CRM_UPPSLAG.relation.action, CRM_UPPSLAG.relation.indata),
+      anropa(konf, CRM_UPPSLAG.ataganden.action, CRM_UPPSLAG.ataganden.indata),
+      anropa(konf, CRM_UPPSLAG.uppdrag.action, CRM_UPPSLAG.uppdrag.indata),
     ]);
+    if (relationer.status === 'rejected' || ataganden.status === 'rejected') {
+      throw new Error('CRM-uppslaget kunde inte läsas');
+    }
     const relation =
-      (Array.isArray(relationer) ? relationer : [])
+      (Array.isArray(relationer.value) ? relationer.value : [])
         .map((rad) => somRelation(rad, kundId))
         .find((r): r is Relation => r !== null) ?? null;
+    let mailtradar: Crmlista<Mailtrad> | null = { poster: [], okanda: 0 };
+    // Steg 2 kräver organisationens identitet ur relationsraden.
+    if (relation !== null) {
+      const [mail] = await Promise.allSettled([
+        anropa(konf, CRM_UPPSLAG.mail.action, {
+          ...CRM_UPPSLAG.mail.indata, organization_id: relation.organization_id,
+        }),
+      ]);
+      mailtradar = mail.status === 'rejected' ? null : somMailtradar(mail.value, relation, konf.bolag);
+    }
     lage = {
       bolag: konf.bolag,
       relation,
-      // Åtagandena filtreras på det organisations-id vi LÄRDE OSS ur
-      // relationsraden - inte på ett namn vi hade med oss hemifrån.
-      ataganden: relation === null ? [] : somAtaganden(ataganden, relation.organization_id),
+      // Åtagandena filtreras på identiteten ur relationsraden, aldrig på namn.
+      ataganden: relation === null ? [] : somAtaganden(ataganden.value, relation.organization_id),
+      uppdrag: uppdrag.status === 'rejected' ? null : relation === null
+        ? { poster: [], okanda: 0 } : somKunduppdrag(uppdrag.value, kundId, konf.bolag),
+      mailtradar,
     };
   } catch {
     lage = null;

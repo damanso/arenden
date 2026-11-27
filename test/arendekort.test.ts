@@ -267,8 +267,7 @@ const TEXT = {
   kundCrmNere: 'Kunde inte läsas just nu — CRM-data ej tillgänglig.',
   kundInternt: 'Internt projekt — ska aldrig kopplas till en kund.',
   uppdrag:
-    'Finns inte i plattformen — föreslagen källa: redovisningens uppdrag för projektets kund (David har sagt ja ' +
-    'till kopplingen, som byggs i Story 11.8).',
+    'Finns inte i plattformen — uppdragen läses ur redovisningen bara när projektets kund är kopplad med källan redovisning (set_project_customer).',
   ursprung: 'Saknas — ingen skapanderad i händelseloggen.',
   beskrivning:
     'Saknas — ingen beskrivning (update_issue, fältet description; i ytan under Rätta titel eller beskrivning).',
@@ -294,11 +293,9 @@ const TEXT = {
   // ingaDokument står i dokumentdelen och mailrad sist i Mails värde, inte som lägestexter.
   ingaDokument: 'Inget dokument i dokumentområdet nämns i beskrivningen eller i de synliga kommentarerna.',
   mail:
-    'Finns inte i plattformen — plattformen bär inga mail. Föreslagen källa: redovisningens mailtrådar för ' +
-    'projektets kund (David har sagt ja till kopplingen, som byggs i Story 11.8).',
+    'Finns inte i plattformen — plattformen bär inga mail. Mailtrådarna läses ur redovisningen bara när projektets kund är kopplad med källan redovisning (set_project_customer).',
   mailrad:
-    'Länk och rubrik ur mailen kräver kopplingen till redovisningens mailtrådar — David har sagt ja till den, ' +
-    'och den byggs i Story 11.8.',
+    'Mailen själva finns inte i plattformen. Mailtrådarna läses ur redovisningen bara när projektets kund är kopplad med källan redovisning.',
 };
 
 /** Dokument och underlag utan spegel (Story 11.5); LOC-N är ärendets eget nummer. */
@@ -348,6 +345,7 @@ const FALLEN: Record<string, Fall> = {
   },
   projekt: { varde: () => [A.k_oavgjort!, '<p>K-oavgjort</p>'], tomt: () => [A.tom!, TEXT.projekt] },
   kund: { varde: () => [A.k_internt!, `<p>${TEXT.kundInternt}</p>`], tomt: () => [A.tom!, TEXT.kundUtanProjekt] },
+  // Uppdrag har värde bara när CRM svarar (B-48); M6 prövar värdet på funktionsnivå.
   uppdrag: { varde: null, tomt: () => [A.h!, TEXT.uppdrag] },
   ursprung: { varde: () => [A.tom!, '<p>skapat i plattformen</p>'], tomt: () => [A.utan!, TEXT.ursprung] },
   beskrivning: { varde: () => [A.h!, 'Hänger ihop med'], tomt: () => [A.tom!, TEXT.beskrivning] },
@@ -375,7 +373,7 @@ const FALLEN: Record<string, Fall> = {
   kommentarer: { varde: () => [A.h!, 'själv.'], tomt: () => [A.tom!, TEXT.kommentarer] },
   historik: { varde: () => [A.h!, 'skapade ärendet'], tomt: () => [A.utan!, TEXT.historik] },
 };
-/** Fälten som bara har läget finns inte i plattformen. */
+/** Fälten utan sidvärdefall: Uppdrag kräver CRM-svar, som sviten inte når (B-48); M6 prövar värdet. */
 const LUCKOR: string[] = ['dubbletter', 'uppdrag'];
 
 const sidor = new Map<string, string>();

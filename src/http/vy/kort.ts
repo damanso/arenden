@@ -12,14 +12,16 @@
 //      tomt() är de enda konstruktörerna och kastar för en tom text, och renderaFalt() har en uttömmande
 //      switch. Inget fält utelämnas, och inget renderas som en tom yta.
 //   3. INGEN SQL OCH INGEN HÄMTNING. Underlaget kommer från ärenderutten, som hämtar det med
-//      hamtaArendekort i src/services/arendekort.ts, och dokumentindexet, som rutten redan har. All text
+//      hamtaArendekort i src/services/arendekort.ts, dokumentindexet och CRM-läget från rutten. All text
 //      går genom esc(), varje ärendelänk byggs med arendeSokvag() eller arendereferens() och varje aktör
 //      skrivs med proveniens().
 //   4. EN VÄG FÖR VARJE REFERENS (D-4, B-25; Story 11.5). Varje referens som ett fält visar går genom
 //      privatKalla() och REFERENSLANK: referens() för åtagandets och insatsernas referenser och kallrad() för
 //      insatsernas källor frågar privatKalla() först och skriver då bara den fasta meningen PRIVAT_TEXT.
 //      Därefter avgör den slutna tabellen REFERENSLANK hur länken härleds, och en typ som tabellen inte
-//      känner visas som «typ · id» utan länk och utelämnas aldrig.
+//      känner visas som «typ · id» utan länk och utelämnas aldrig. Trådarnas och uppdragens rader
+//      frågar privatKalla först på rubrik eller namn, id och länk; CRM-modulen bygger länkarna ur
+//      adresskontraktets mallar, utanför REFERENSLANK.
 //   5. EN SLUTEN DETALJTABELL (D-3, B-24; Story 11.6). En historikrad visar under sitt huvud bara de
 //      payloadfält som DETALJFALT anger för verbet, i tabellens ordning och med källan «händelse #<id>».
 //      handelsensDetaljer är den enda funktion som läser tabellen och den enda vägen från en händelse till
@@ -34,6 +36,7 @@
 // Raderna som redan fanns (bilagornas, relationernas, kommentarernas och historikens rader och delärendenas
 // kort) byggs kvar i ärenderutten och kommer hit som färdig markup; modulen avgör fältets läge och lägger
 // raderna i fältet. Inga nya komponenter: rubriken är h2 eller h3, lägestexten p.notis och listan ul.lista.
+import type { CrmLage, Kunduppdrag, Mailtrad } from './crm.js';
 import { arendeSokvag, type Befintliga } from '../../lib/arendelank.js';
 import type { Arende, SoktraffIVy } from '../../services/arenden.js';
 import {
@@ -188,8 +191,7 @@ const TEXT = {
     'Kunde inte läsas — valvet är inte anslutet i den här installationen, så dokument och spegel visas inte.',
   kundInternt: 'Internt projekt — ska aldrig kopplas till en kund.',
   uppdrag:
-    'Finns inte i plattformen — föreslagen källa: redovisningens uppdrag för projektets kund (David har sagt ja ' +
-    'till kopplingen, som byggs i Story 11.8).',
+    'Finns inte i plattformen — uppdragen läses ur redovisningen bara när projektets kund är kopplad med källan redovisning (set_project_customer).',
   ursprung: 'Saknas — ingen skapanderad i händelseloggen.',
   beskrivning:
     'Saknas — ingen beskrivning (update_issue, fältet description; i ytan under Rätta titel eller beskrivning).',
@@ -205,8 +207,7 @@ const TEXT = {
     'en relationstyp för dubbletter i link_issues.',
   kommentarer: 'Ingen har kommenterat det här ärendet ännu.',
   historik: 'Ärendet har inte ändrats sedan det kom in.',
-  // D-3, D-4 (Story 11.5). Besluts- och mailtexterna följer Davids svar 2026-10-18 och nämner inte CRM
-  // (Dev Notes → Tolkningar, punkt 2 och 3).
+  // D-3, D-4: beslutstexterna och de tre mailtexterna för projekt utan uppslag nämner inte CRM.
   atagande: 'Inga — inget åtagande registrerat (registrera_atagande).',
   beslut: 'Inga — inget beslut kopplat (koppla_beslut).',
   beslutstext:
@@ -215,11 +216,21 @@ const TEXT = {
   insatser: 'Inga — ingen insats registrerad på ärendet (registrera_insats).',
   ingaDokument: 'Inget dokument i dokumentområdet nämns i beskrivningen eller i de synliga kommentarerna.',
   mail:
-    'Finns inte i plattformen — plattformen bär inga mail. Föreslagen källa: redovisningens mailtrådar för ' +
-    'projektets kund (David har sagt ja till kopplingen, som byggs i Story 11.8).',
+    'Finns inte i plattformen — plattformen bär inga mail. Mailtrådarna läses ur redovisningen bara när projektets kund är kopplad med källan redovisning (set_project_customer).',
   mailrad:
-    'Länk och rubrik ur mailen kräver kopplingen till redovisningens mailtrådar — David har sagt ja till den, ' +
-    'och den byggs i Story 11.8.',
+    'Mailen själva finns inte i plattformen. Mailtrådarna läses ur redovisningen bara när projektets kund är kopplad med källan redovisning.',
+  mailkalla:
+    'Trådarna ur redovisningens CRM visas bara med rubrik, datum och länk till kunden i CRM; mailtexten och avsändarna visas aldrig. Urvalet gäller de 60 senaste kontaktpunkterna.',
+  mailNere:
+    'Kunde inte läsas just nu — redovisningens CRM gav inga mailtrådar som kortet kunde läsa.',
+  uppdragNere:
+    'Kunde inte läsas just nu — redovisningens CRM gav inga uppdrag som kortet kunde läsa.',
+  kundInteICrm:
+    'Saknas — kunden finns ännu inte i redovisningens CRM.',
+  ingaTradar:
+    'Inga — redovisningens CRM har ingen mailtråd för kunden bland de 60 senaste kontaktpunkterna (mailen förs in i CRM av mailintaget).',
+  ingaUppdrag:
+    'Inga — redovisningen har inget uppdrag för kunden (uppdrag läggs upp på ett projekt i redovisningen).',
 } as const;
 
 /** Dokument och underlag utan spegel, med ärendets eget nummer (Dev Notes → Tolkningar, punkt 5). */
@@ -516,9 +527,27 @@ export function kundLage(koppling: Kundkoppling | null, crm: Crmsvar): Faltlage 
   }
 }
 
-/** AK 3: en lucka tills Story 11.8 läser redovisningens uppdrag. */
-export function uppdragLage(): Faltlage {
-  return tomt('finns_inte', TEXT.uppdrag);
+/** R5 gäller också uppdragets identitet och länk, innan någon del visas. */
+function uppdragsrad(u: Kunduppdrag): string {
+  if ([u.namn, u.id, u.lank].some((del) => privatKalla(del))) {
+    return `<p>${esc(PRIVAT_TEXT)} · uppdrag i redovisningen</p>`;
+  }
+  return `<p><a href="${esc(u.lank)}" rel="noreferrer noopener">${esc(u.namn)}</a> · ${esc(u.status ?? 'status saknas')}</p>`;
+}
+
+function okandaText(n: number): string {
+  return `${n} rader ur redovisningens CRM i en form som kortet inte läser — visas inte på kortet.`;
+}
+
+/** D-3 (Story 11.8): bara ett läsbart uppslag kan ge värde eller inga. */
+export function uppdragLage(crm: Crmsvar = 'okopplat', lage: CrmLage | null | undefined = undefined): Faltlage {
+  if (crm === 'okopplat') return tomt('finns_inte', TEXT.uppdrag);
+  if (crm === 'ej_anslutet') return tomt('kunde_inte', TEXT.kundCrmEjAnslutet);
+  if (crm === 'svarade_inte' || lage == null || lage.uppdrag === null) return tomt('kunde_inte', TEXT.uppdragNere);
+  if (lage.relation === null) return tomt('saknas', TEXT.kundInteICrm);
+  const lista = lage.uppdrag;
+  if (lista.poster.length === 0 && lista.okanda === 0) return tomt('inga', TEXT.ingaUppdrag);
+  return varde(lista.poster.map(uppdragsrad).join('') + (lista.okanda > 0 ? `<p>${esc(okandaText(lista.okanda))}</p>` : ''));
 }
 
 const ARKIVKALLA = 'linear-arkiv:';
@@ -1048,14 +1077,24 @@ function mailrad(id: string, rubrik: unknown, plats: string): string {
   return `<p>mail · <code>${esc(id)}</code>${visad} · ${plats}</p>`;
 }
 
+/** D-4, B-25: privata trådar visas med den fasta meningen, utan någon länk. */
+function mailtradrad(t: Mailtrad): string {
+  if (t.privat || [t.rubrik, t.id, t.lank].some((del) => privatKalla(del))) {
+    return `<p>${esc(PRIVAT_TEXT)} · mailtråd i CRM</p>`;
+  }
+  return `<p><a href="${esc(t.lank)}" rel="noreferrer noopener">${esc(t.rubrik)}</a> · ${esc(t.datum ?? 'utan datum')} · mailtråd i CRM</p>`;
+}
+
 /**
  * AK 7: åtagandets referenser vars typ är mail, insatsernas belägg med sådan typ och källorna med sådan
  * objekttyp (MAILTYPER), som «mail · id», med rubriken när referensen själv bär en, utan mailtext och utan
- * länk. Utan någon är fältet en lucka tills Story 11.8 kopplar redovisningens mailtrådar.
+ * länk. Story 11.8 visar också läsbara CRM-trådar, med referenserna kvar när uppslaget saknas eller fallerar.
  */
 export function mailLage(
   atagande: Pick<Kortatagande, 'data'> | null,
   insatser: readonly Pick<Kortinsats, 'id' | 'belagg' | 'kallor'>[],
+  crm: Crmsvar = 'okopplat',
+  lage: CrmLage | null | undefined = undefined,
 ): Faltlage {
   const rader: string[] = [];
   if (atagande !== null) {
@@ -1073,8 +1112,24 @@ export function mailLage(
       if (MAILTYPER.has(k.objekttyp)) rader.push(mailrad(k.objekt_id, null, plats));
     }
   }
-  if (rader.length === 0) return tomt('finns_inte', TEXT.mail);
-  return varde(`${rader.join('')}<p class=summering>${esc(TEXT.mailrad)}</p>`);
+  const referensrader = rader.join('');
+  if (crm === 'okopplat') {
+    if (rader.length === 0) return tomt('finns_inte', TEXT.mail);
+    return varde(`${referensrader}<p class=summering>${esc(TEXT.mailrad)}</p>`);
+  }
+  // En given delvis måste ha innehåll: ett kopplat ärende behöver inte bära mailreferenser.
+  const tomtMedReferenser = (namn: TomtLagesnamn, text: string): Faltlage =>
+    referensrader === '' ? tomt(namn, text) : tomt(namn, text, referensrader);
+  if (crm === 'ej_anslutet') return tomtMedReferenser('kunde_inte', TEXT.kundCrmEjAnslutet);
+  if (crm === 'svarade_inte' || lage == null || lage.mailtradar === null) {
+    return tomtMedReferenser('kunde_inte', TEXT.mailNere);
+  }
+  if (lage.relation === null) return tomtMedReferenser('saknas', TEXT.kundInteICrm);
+  const lista = lage.mailtradar;
+  if (lista.poster.length === 0 && lista.okanda === 0) return tomtMedReferenser('inga', TEXT.ingaTradar);
+  const tradrader = lista.poster.map(mailtradrad).join('');
+  const okanda = lista.okanda > 0 ? `<p>${esc(okandaText(lista.okanda))}</p>` : '';
+  return varde(`${tradrader}${okanda}${referensrader}<p class=summering>${esc(TEXT.mailkalla)}</p>`);
 }
 
 // ---- Historikens detaljer (D-3, B-24; Story 11.6) -------------------------------------------------------
@@ -1778,6 +1833,7 @@ export function handelsensDetaljer(
 export interface Kortunderlag {
   kort: Arendekort;
   crm: Crmsvar;
+  crmLage: CrmLage | null | undefined;
   namnda: readonly string[];
   index: Dokumentindex;
   valv?: Valvlage;
@@ -1804,7 +1860,7 @@ export const FALTLAGE: { readonly [K in FaltId]: (u: Kortunderlag) => Faltlage }
   agare: (u) => agareLage(u.kort.arende, u.kort.atagande, u.kort.oppnaInsatser, u.kort.handelser),
   projekt: (u) => projektLage(u.kort.arende),
   kund: (u) => kundLage(u.kort.kundkoppling, u.crm),
-  uppdrag: () => uppdragLage(),
+  uppdrag: (u) => uppdragLage(u.crm, u.crmLage),
   ursprung: (u) => ursprungLage(u.kort.arende, u.kort.handelser),
   beskrivning: (u) => beskrivningLage(u.kort.arende.description, u.rader.beskrivning),
   atagande: (u) => atagandeLage(u.kort.arende, u.kort.atagande, u.index, u.kort.befintliga),
@@ -1813,7 +1869,7 @@ export const FALTLAGE: { readonly [K in FaltId]: (u: Kortunderlag) => Faltlage }
   dokument: (u) => dokumentLage(
     u.kort.arende, u.kort.kommentarer, u.kort.bilagor, u.rader.bilagor, u.index, u.valv ?? 'ansluten',
   ),
-  mail: (u) => mailLage(u.kort.atagande, u.kort.insatser),
+  mail: (u) => mailLage(u.kort.atagande, u.kort.insatser, u.crm, u.crmLage),
   foralder: (u) => foralderLage(u.kort.arende),
   delarenden: (u) => delarendenLage(u.kort.barn, u.rader.delarenden, u.kort.markningar),
   relationer: (u) => listLage(u.rader.relationer, TEXT.relationer),
