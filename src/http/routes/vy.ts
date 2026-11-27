@@ -54,7 +54,7 @@ import {
   hamtaIndex, lasDokument, sakerSokvag, VALV_SAKNAS, valvetArAnslutet, type Dokumentindex,
 } from '../vy/dokument.js';
 import {
-  atagandeLage, handelsensDetaljer, insatserLage, kortet, type Crmsvar, type Valvlage,
+  atagandeLage, beslutsmall, handelsensDetaljer, insatserLage, kortet, type Crmsvar, type Valvlage,
 } from '../vy/kort.js';
 import {
   arendekandidater,
@@ -66,6 +66,7 @@ import {
   TIDIGARE_LINEAR_LANK,
   type Uppslag,
 } from '../vy/markdown.js';
+import { kontraktet } from '../vy/navigation.js';
 import {
   brodsmula,
   datum,
@@ -1119,6 +1120,7 @@ vyRouter.get('/arende/:identifier', async (req, res) => {
         // AK 3: kundens läge. Utan koppling slås CRM inte upp; ett uppslag utan svar ger null.
         crm: crmUtfall,
         crmLage: crmSvar,
+        beslutsmall: beslutsmall(kontraktet().routes),
         namnda,
         // Story 11.5: dokumentindexet ur cachen ovan, för referenserna och dokumenten på kortet.
         index,

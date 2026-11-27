@@ -283,12 +283,12 @@ const TEXT = {
     'en relationstyp för dubbletter i link_issues.',
   kommentarer: 'Ingen har kommenterat det här ärendet ännu.',
   historik: 'Ärendet har inte ändrats sedan det kom in.',
-  // Story 11.5 (Dev Notes → Texterna). beslutstext står sist i Besluts värde, inte som lägestext.
+  // Story 11.5 och 11.9 (Dev Notes → Texterna). beslutstext står efter varje beslut i Besluts värde, och raden
+  // om länken (beslutLankSaknas) står sist; ingen av dem är en lägestext.
   atagande: 'Inga — inget åtagande registrerat (registrera_atagande).',
   beslut: 'Inga — inget beslut kopplat (koppla_beslut).',
-  beslutstext:
-    'Finns inte i plattformen — texten finns i beslutskön. Föreslagen källa: Story 11.9 (David har valt att ' +
-    'Beslutskön skickar texten med svarsversionen och att kortet länkar till beslutet).',
+  beslutstext: 'Finns inte i plattformen — texten finns i beslutskön.',
+  beslutLankSaknas: 'Länk saknas — adresskontraktet har ingen adress per beslut.',
   insatser: 'Inga — ingen insats registrerad på ärendet (registrera_insats).',
   // ingaDokument står i dokumentdelen och mailrad sist i Mails värde, inte som lägestexter.
   ingaDokument: 'Inget dokument i dokumentområdet nämns i beskrivningen eller i de synliga kommentarerna.',
@@ -2681,7 +2681,7 @@ describe('D-3/Story 11.5 AK 2: åtagandet på kortet', () => {
 });
 
 describe('D-3/Story 11.5 AK 3: besluten på kortet', () => {
-  it('K26 (AK 3): kopplade beslut med svarsversionerna, en version för ett okopplat beslut, och beslutstexten som lucka', async () => {
+  it('K26 (AK 3): kopplade beslut med svarsversionerna, en version för ett okopplat beslut, och raden om texten per beslut och om länken sist', async () => {
     // Motkontroll först: sidorna svarar 200 med rubriken för ärendet.
     const html = await sida(A.beslut!);
     expect(html).toContain(`<h1>${A.beslut} — K beslut och svar</h1>`);
@@ -2697,10 +2697,13 @@ describe('D-3/Story 11.5 AK 3: besluten på kortet', () => {
         `<p>beslut #54 · kopplat ${kopplad(54)}</p>` +
         `<p>svarsversion 1 · tillämpad ${tillampad(HASH_54_V1)}</p>` +
         `<p>svarsversion med hashen <code>${HASH_54.slice(0, 12)}</code> · tillämpad ${tillampad(HASH_54)}</p>` +
+        `<p>${TEXT.beslutstext}</p>` +
         `<p>beslut #60 · kopplat ${kopplad(60)}</p>` +
+        `<p>${TEXT.beslutstext}</p>` +
         '<p>beslut #61 · inte kopplat till ärendet (koppla_beslut)</p>' +
         `<p>svarsversion med hashen <code>${HASH_61.slice(0, 12)}</code> · tillämpad ${tillampad(HASH_61)}</p>` +
-        `<p class=summering>${TEXT.beslutstext}</p></section>`,
+        `<p>${TEXT.beslutstext}</p>` +
+        `<p class=summering>${TEXT.beslutLankSaknas}</p></section>`,
     );
     expect(lagestext(beslut)).toBeNull();
 
@@ -2710,7 +2713,8 @@ describe('D-3/Story 11.5 AK 3: besluten på kortet', () => {
     expect(lagestext(ingen)).toBe(TEXT.beslut);
 
     // Funktionsnivå: utan kopplat beslut men med en version står versionen som det som ändå lästes, och efter
-    // den raden om beslutets text och Davids svar (granskningsfynd 6; K36 prövar klassen).
+    // den raden om beslutets text och Davids svar och sist raden om länken (granskningsfynd 6; K36 prövar
+    // placeringen).
     const utanKoppling = kortmodulen.beslutLage([], [{ beslut_id: 61, version: null, svar_hash: HASH_61, tillampad: new Date(NU) }]);
     expect(utanKoppling).toEqual({
       lage: 'inga',
@@ -2718,7 +2722,8 @@ describe('D-3/Story 11.5 AK 3: besluten på kortet', () => {
       delvis:
         '<p>beslut #61 · inte kopplat till ärendet (koppla_beslut)</p>' +
         `<p>svarsversion med hashen <code>${HASH_61.slice(0, 12)}</code> · tillämpad ${datumtid(new Date(NU))}</p>` +
-        `<p class=summering>${TEXT.beslutstext}</p>`,
+        `<p>${TEXT.beslutstext}</p>` +
+        `<p class=summering>${TEXT.beslutLankSaknas}</p>`,
     });
   });
 });
@@ -3198,23 +3203,25 @@ describe('D-4/Story 11.5 AK 7: mailens rubrik', () => {
   });
 });
 
-describe('D-3/Story 11.5 AK 3: beslutstexten står efter varje beslut som visas', () => {
-  it('K36 (AK 3): raden om beslutets text och Davids svar står en gång efter besluten, kopplade eller inte, och inte utan beslut', () => {
+describe('D-3/Story 11.5 och 11.9 AK 3: varje beslut som visas har en rad om texten, och raden om länken står sist', () => {
+  it('K36 (AK 3): raden om texten står under varje beslut som visas, kopplat eller inte, raden om länken en gång efter besluten, och ingen av dem utan beslut', () => {
     const tid = new Date(NU);
     const kopplat = [{ beslut_id: 71, kopplad: tid }];
     const okopplat = [{ beslut_id: 72, version: 1, svar_hash: HASH_61, tillampad: tid }];
-    const summering = `<p class=summering>${TEXT.beslutstext}</p>`;
-    const fall: [string, ReturnType<typeof kortmodulen.beslutLage>, number][] = [
-      ['ett kopplat beslut', kortmodulen.beslutLage(kopplat, []), 1],
-      ['bara en version för ett okopplat beslut', kortmodulen.beslutLage([], okopplat), 1],
-      ['ett kopplat och ett okopplat', kortmodulen.beslutLage(kopplat, okopplat), 1],
-      ['inget beslut', kortmodulen.beslutLage([], []), 0],
+    const textrad = `<p>${TEXT.beslutstext}</p>`;
+    const lankrad = `<p class=summering>${TEXT.beslutLankSaknas}</p>`;
+    const fall: [string, ReturnType<typeof kortmodulen.beslutLage>, number, number][] = [
+      ['ett kopplat beslut', kortmodulen.beslutLage(kopplat, []), 1, 1],
+      ['bara en version för ett okopplat beslut', kortmodulen.beslutLage([], okopplat), 1, 1],
+      ['ett kopplat och ett okopplat', kortmodulen.beslutLage(kopplat, okopplat), 2, 1],
+      ['inget beslut', kortmodulen.beslutLage([], []), 0, 0],
     ];
-    for (const [namn, lage, antal] of fall) {
+    for (const [namn, lage, texter, lankar] of fall) {
       const html = lagesmarkup(lage);
-      expect(html.split(summering).length - 1, namn).toBe(antal);
-      // Raden står efter det sista beslutet som visas.
-      if (antal > 0) expect(html.indexOf(summering), namn).toBeGreaterThan(html.lastIndexOf('<p>beslut #'));
+      expect(html.split(textrad).length - 1, namn).toBe(texter);
+      expect(html.split(lankrad).length - 1, namn).toBe(lankar);
+      // Raden om länken står efter det sista beslutet som visas.
+      if (lankar > 0) expect(html.indexOf(lankrad), namn).toBeGreaterThan(html.lastIndexOf('<p>beslut #'));
     }
     expect(fall.map(([, lage]) => lage.lage)).toEqual(['varde', 'inga', 'varde', 'inga']);
   });

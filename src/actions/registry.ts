@@ -1214,8 +1214,16 @@ export const ACTIONS: RegistreradAction[] = [
         svar_hash: z.string().regex(/^[0-9a-f]{16,64}$/, 'svar_hash anges som hex'),
         identifier: IdentifierSchema.optional(),
         version: z.number().int().positive().optional(),
+        // D-3, D-4, B-26 (b) (Story 11.9): Beslutskön skickar texterna, och de sparas ordagrant bara i
+        // händelseraden behandlade_svarsversion. Ett privat beslut skickas utan text.
+        beslut_text: safeText(20_000).optional(),
+        svar_text: safeText(20_000).optional(),
+        privat: z.boolean().optional(),
       })
-      .strict(),
+      .strict()
+      .refine((v) => v.privat !== true || (v.beslut_text === undefined && v.svar_text === undefined), {
+        message: 'ett privat beslut skickas utan beslut_text och svar_text',
+      }),
     handler: async (ctx, input) => {
       const issueId = input.identifier
         ? (await hamtaArende(ctx.client, ctx.tenantId, input.identifier)).id
@@ -1233,6 +1241,11 @@ export const ACTIONS: RegistreradAction[] = [
           beslut_id: input.beslut_id,
           svar_hash: input.svar_hash,
           ...(input.version === undefined ? {} : { version: input.version }),
+          // Bara första gången versionen registreras, så att en versions text sätts en gång och upprepningens
+          // rad har samma form som förut.
+          ...(nyskapad && input.beslut_text !== undefined ? { beslut_text: input.beslut_text } : {}),
+          ...(nyskapad && input.svar_text !== undefined ? { svar_text: input.svar_text } : {}),
+          ...(nyskapad && input.privat === true ? { privat: true } : {}),
         },
       });
       return { beslut_id: input.beslut_id, nyskapad };

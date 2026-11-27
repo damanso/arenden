@@ -4,13 +4,15 @@
 //
 // TRE invarianter, som granskaren kan läsa av rakt här:
 //   1. ETT FAST ANTAL FRÅGOR. Varje del av kortet hämtas med en fråga per uppsättning rader, aldrig en
-//      per rad: de befintliga tjänstefunktionerna och sex egna läsfrågor (märkningarna av nödvändiga
-//      delresultat, åtagandet, alla insatser på ärendet, insatsernas källor, beslutskopplingarna och
-//      svarsversionerna). Källorna hämtas med en fråga över alla insatsers id (= ANY), också när ärendet
-//      inte har någon insats (D-3, D-4, Story 11.5). Den enda fråga som beror på datat är kundkopplingen,
-//      som bara slås upp när ärendet har ett projekt. Antalet kommentarer, händelser, delärenden,
-//      relationer, bilagor, insatser, källor, beslut, svarsversioner, villkor eller märkningar ändrar
-//      aldrig antalet frågor (K1 och K20 i test/arendekort.test.ts).
+//      per rad: de befintliga tjänstefunktionerna och sju egna läsfrågor (märkningarna av nödvändiga
+//      delresultat, åtagandet, alla insatser på ärendet, insatsernas källor, beslutskopplingarna,
+//      svarsversionerna och svarstexterna, den senaste svarsversionen per beslut med dess händelserad).
+//      Källorna hämtas med en fråga över alla insatsers id (= ANY), också när ärendet inte har någon insats
+//      (D-3, D-4, Story 11.5), och svarstexterna också när ärendet inte har något beslut (Story 11.9). Den
+//      enda fråga som beror på datat är kundkopplingen, som bara slås upp när ärendet har ett projekt.
+//      Antalet kommentarer, händelser, delärenden, relationer, bilagor, insatser, källor, beslut,
+//      svarsversioner, svarstexter, villkor eller märkningar ändrar aldrig antalet frågor (K1 och K20 i
+//      test/arendekort.test.ts, S7 i test/beslutstext.test.ts).
 //   2. BARA LÄSNING. Ingen fråga skriver, och ingen händelserad skrivs: en GET skriver aldrig något.
 //      Ägaren, fristen och ursprunget härleds vid läsning och lagras inte. Mätningen matReferenstyper
 //      läser också bara, och dess skript kör den i en transaktion som är READ ONLY.
@@ -145,6 +147,24 @@ export interface Kortsvarsversion {
 }
 
 /**
+ * D-3, D-4, B-26 (b) (Story 11.9): den senaste svarsversionen för ett beslut och texterna ur dess händelserad
+ * behandlade_svarsversion. Händelsekolumnerna är null när versionen saknar händelserad. De tre sista är
+ * jsonb-värden som de står, och kortet läser dem med typvakter: en äldre eller handskriven rad behöver inte
+ * följa schemat i registrera_svarsversion.
+ */
+export interface Kortsvarstext {
+  beslut_id: number;
+  version: number | null;
+  svar_hash: string;
+  registrerad: Date | null;
+  aktor_typ: string | null;
+  aktor_namn: string | null;
+  beslut_text: unknown;
+  svar_text: unknown;
+  privat: unknown;
+}
+
+/**
  * En aktiv märkning av ett nödvändigt delresultat (Story 5.5), med den som märkte och när. Märkningen hör
  * till paret och står kvar när delärendet flyttas (migration 0018), så den bär delärendets eget nummer:
  * kortet visar den också när delärendet inte längre är barn till huvudärendet.
@@ -176,6 +196,11 @@ export interface Arendekort {
   beslut: Kortbeslut[];
   /** Svarsversionerna för ärendets kopplade beslut och de som registrerats på ärendet. */
   svarsversioner: Kortsvarsversion[];
+  /**
+   * En rad per beslut bland svarsversionerna: den senaste versionen och texterna ur dess händelserad
+   * (Story 11.9).
+   */
+  svarstexter: Kortsvarstext[];
   namnsI: SoktraffIVy[];
   namnsIKapat: boolean;
 }
@@ -308,6 +333,31 @@ export async function hamtaArendekort(
       ORDER BY beslut_id, tillampad, id`,
     [tenantId, arende.id],
   );
+  // D-3, D-4, B-26 (b) (Story 11.9): svarstexterna, en rad per beslut bland svarsversionerna ovan (samma
+  // urval). Raden är den senaste versionen i kortets ordning (tillampad, id) och, när den finns, dess
+  // händelserad behandlade_svarsversion, som bär texterna och märkningen ordagrant. Har den versionen ingen
+  // text ger raden ingen, och en äldre versions text hämtas aldrig. Bland flera matchande händelserader väljs
+  // den äldsta, så valet är bestämt. Frågan ställs också när ärendet saknar beslut (invariant 1).
+  const { rows: svarstexter } = await client.query<Kortsvarstext>(
+    `SELECT DISTINCT ON (sv.beslut_id)
+            sv.beslut_id, sv.version, sv.svar_hash,
+            e.tidpunkt AS registrerad, e.aktor_typ, e.aktor_namn,
+            e.payload -> 'beslut_text' AS beslut_text, e.payload -> 'svar_text' AS svar_text,
+            e.payload -> 'privat' AS privat
+       FROM beslut_svarsversion sv
+       LEFT JOIN events e
+         ON e.tenant_id = $1
+        AND e.verb = 'behandlade_svarsversion'
+        AND e.payload ->> 'beslut_id' = sv.beslut_id::text
+        AND ((sv.version IS NOT NULL AND e.payload ->> 'version' = sv.version::text)
+             OR (sv.version IS NULL AND e.payload ->> 'version' IS NULL
+                 AND e.payload ->> 'svar_hash' = sv.svar_hash))
+      WHERE sv.tenant_id = $1
+        AND (sv.issue_id = $2
+             OR sv.beslut_id IN (SELECT beslut_id FROM beslut_atagande WHERE tenant_id = $1 AND issue_id = $2))
+      ORDER BY sv.beslut_id, sv.tillampad DESC, sv.id DESC, e.id`,
+    [tenantId, arende.id],
+  );
 
   // D-2 (Story 11.2): varje nummer som sidan renderar slås upp i ETT anrop, och renderingen får nu också
   // åtagandet och insatserna, vars referenser och källor kan länka till ett ärende (Story 11.5).
@@ -337,6 +387,7 @@ export async function hamtaArendekort(
     oppnaInsatser,
     beslut,
     svarsversioner,
+    svarstexter,
     namnsI: omnamnanden.namnsI,
     namnsIKapat: omnamnanden.kapat,
   };

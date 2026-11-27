@@ -1,7 +1,7 @@
 // D-3, D-5, B-23 (Story 11.4): ärendekortet. Kortets fält renderas här ur den slutna konstanten KORTFALT,
 // i fast ordning och vart och ett i en section med ankaret falt-<id>.
 //
-// FEM invarianter, som granskaren kan läsa av rakt här:
+// SEX invarianter, som granskaren kan läsa av rakt här:
 //   1. SLUTEN FÄLTLISTA. KORTFALT är kortets enda fältlista. FALTLAGE har en lägesfunktion per fält, typad
 //      som en mappad typ över fältens id, så att tsc kräver en funktion för varje fält i listan, och
 //      kortet() renderar fälten bara genom en loop över KORTFALT och renderaFalt(). Ett nytt fält kräver
@@ -12,7 +12,8 @@
 //      tomt() är de enda konstruktörerna och kastar för en tom text, och renderaFalt() har en uttömmande
 //      switch. Inget fält utelämnas, och inget renderas som en tom yta.
 //   3. INGEN SQL OCH INGEN HÄMTNING. Underlaget kommer från ärenderutten, som hämtar det med
-//      hamtaArendekort i src/services/arendekort.ts, dokumentindexet och CRM-läget från rutten. All text
+//      hamtaArendekort i src/services/arendekort.ts, dokumentindexet och CRM-läget från rutten, och också
+//      adressmallen för besluten kommer därifrån, ur adresskontraktets rutter (Story 11.9). All text
 //      går genom esc(), varje ärendelänk byggs med arendeSokvag() eller arendereferens() och varje aktör
 //      skrivs med proveniens().
 //   4. EN VÄG FÖR VARJE REFERENS (D-4, B-25; Story 11.5). Varje referens som ett fält visar går genom
@@ -32,6 +33,12 @@
 //      står utöver dem som «övrigt»; ett byte vars två sidor skrivs lika fast de lagrade värdena skiljer sig
 //      står med raden om formen; och en tid är en tid bara i ISO-formen. Ett verb som inte står i tabellen
 //      får inga detaljer härifrån.
+//   6. BESLUTETS TEXT BARA UR SIN KÄLLA (D-3, D-4, B-26; Story 11.9). Fältet Beslut visar beslutets text och
+//      svaret bara ur läsmodellens svarstexter, som kommer ur händelseraden behandlade_svarsversion, escapade
+//      i div.text och med källraden. En privat märkning ger bara den fasta meningen och aldrig en text. En
+//      äldre versions text visas aldrig när en senare version saknar text. Länken per beslut byggs bara ur
+//      adresskontraktets mall genom beslutsmall och beslutsadress, och adressen går genom privatKalla innan
+//      den blir en länk.
 //
 // Raderna som redan fanns (bilagornas, relationernas, kommentarernas och historikens rader och delärendenas
 // kort) byggs kvar i ärenderutten och kommer hit som färdig markup; modulen avgör fältets läge och lägger
@@ -48,6 +55,7 @@ import {
   type Kortbeslut,
   type Kortinsats,
   type Kortkalla,
+  type Kortsvarstext,
   type Kortsvarsversion,
   type Markning,
 } from '../../services/arendekort.js';
@@ -80,6 +88,7 @@ import {
   TIDIGARE_LINEAR_LANK,
   type Uppslag,
 } from './markdown.js';
+import type { KontraktRutt } from './navigation.js';
 
 type Grupp = 'laget' | 'kopplade';
 
@@ -210,9 +219,11 @@ const TEXT = {
   // D-3, D-4: beslutstexterna och de tre mailtexterna för projekt utan uppslag nämner inte CRM.
   atagande: 'Inga — inget åtagande registrerat (registrera_atagande).',
   beslut: 'Inga — inget beslut kopplat (koppla_beslut).',
-  beslutstext:
-    'Finns inte i plattformen — texten finns i beslutskön. Föreslagen källa: Story 11.9 (David har valt att ' +
-    'Beslutskön skickar texten med svarsversionen och att kortet länkar till beslutet).',
+  beslutstext: 'Finns inte i plattformen — texten finns i beslutskön.',
+  beslutPrivat: 'Texten visas inte — beslutet är privat.',
+  beslutLankSaknas: 'Länk saknas — adresskontraktet har ingen adress per beslut.',
+  beslutstextSaknas: 'Beslutets text kom inte med svarsversionen — texten finns i beslutskön.',
+  svarstextSaknas: 'Svaret kom inte med svarsversionen — texten finns i beslutskön.',
   insatser: 'Inga — ingen insats registrerad på ärendet (registrera_insats).',
   ingaDokument: 'Inget dokument i dokumentområdet nämns i beskrivningen eller i de synliga kommentarerna.',
   mail:
@@ -875,6 +886,29 @@ export function atagandeLage(
   return varde(rader.join(''));
 }
 
+/** Den enda formen för ett enskilt besluts adress i adresskontraktet: /beslut/:<namn>, och inget mer. */
+const BESLUTSFORM = /^\/beslut\/:[A-Za-z_][A-Za-z0-9_]*$/;
+/** Parametern i en mall som BESLUTSFORM har godkänt. */
+const BESLUTSPARAMETER = /:[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * D-3, D-4, B-26 (a) (Story 11.9 AK 2): adressmallen för ett enskilt beslut på Beslutsköns yta, och den enda
+ * vägen dit. En tillåtelselista med en enda form: den publika adressen för den första rutten i kontraktets
+ * ordning som har tjänsten hermes, metoden GET och en publik adress som helt är BESLUTSFORM. Annars null, och
+ * fältet Beslut säger att länken saknas. Ärenderutten lämnar adresskontraktets rutter; modulen läser ingen fil.
+ */
+export function beslutsmall(rutter: readonly KontraktRutt[]): string | null {
+  const rutt = rutter.find(
+    (r) => r.service === 'hermes' && r.method === 'GET' && BESLUTSFORM.test(r.public_pattern),
+  );
+  return rutt === undefined ? null : rutt.public_pattern;
+}
+
+/** Beslutets adress ur mallen: parametern byts mot beslutets nummer. */
+export function beslutsadress(mall: string, beslutId: number): string {
+  return mall.replace(BESLUTSPARAMETER, () => encodeURIComponent(String(beslutId)));
+}
+
 /** En behandlad svarsversion: löpnumret, eller hashens första tolv tecken för den äldre klientens identitet. */
 function svarsversionsrad(v: Kortsvarsversion): string {
   const vilken =
@@ -883,31 +917,80 @@ function svarsversionsrad(v: Kortsvarsversion): string {
 }
 
 /**
- * AK 3: varje kopplat beslut med kopplingens tid och sina behandlade svarsversioner. En version som
- * registrerats på ärendet för ett beslut som inte är kopplat dit står under sitt nummer med «inte kopplat
- * till ärendet», så att ingen hämtad rad tappas (Dev Notes → Tolkningar, punkt 4). Beslutets text och
- * Davids svar finns inte i plattformen förrän Story 11.9; raden om det står sist bland besluten, i värdet
- * och, när bara versioner för okopplade beslut finns, i det som ändå lästes.
+ * Ett besluts rubrikrad: numret och `efter`, som redan är markup. Utan mall står numret som text. Med mallen
+ * prövas adressen med privatKalla först, som varje länk på kortet (B-25): en privat adress ger rubriken utan
+ * länk och efter den den fasta meningen, utan adressen. Annars är numret en intern, rotrelativ länk.
  */
-export function beslutLage(beslut: readonly Kortbeslut[], versioner: readonly Kortsvarsversion[]): Faltlage {
-  const versionerFor = (id: number): string =>
-    versioner
+function beslutsrubrik(beslutId: number, efter: string, mall: string | null): string {
+  const rubrik = `<p>beslut #${esc(beslutId)} · ${efter}</p>`;
+  if (mall === null) return rubrik;
+  const adress = beslutsadress(mall, beslutId);
+  if (privatKalla(adress)) return `${rubrik}<p>${esc(PRIVAT_TEXT)} · länk till beslutet</p>`;
+  return `<p><a href="${esc(adress)}">beslut #${esc(beslutId)}</a> · ${efter}</p>`;
+}
+
+/** En av beslutets två texter: ordagrant i div.text, raden om att den inte kom med, eller raden om formen. */
+function beslutsdel(etikett: string, varde: unknown, saknasText: string): string {
+  if (saknas(varde)) return `<p>${esc(saknasText)}</p>`;
+  return typeof varde === 'string' ? textrad(etikett, esc(varde)) : felform(etikett);
+}
+
+/**
+ * AK 1, 3 och 5: beslutets text och svaret ur läsmodellens rad för beslutet, i den här ordningen. En privat
+ * märkning prövas först och ger bara den fasta meningen, vad raden än bär. Ingen rad, en rad utan texter och
+ * en rad utan källa (händelseradens tid och aktör) ger raden om att texten finns i beslutskön, så att en text
+ * aldrig står utan sin källrad. Annars står texterna, eller raden om en som inte kom med, och sist källraden.
+ */
+function beslutstextblock(rad: Kortsvarstext | undefined): string {
+  const finnsInte = `<p>${esc(TEXT.beslutstext)}</p>`;
+  if (rad === undefined) return finnsInte;
+  if (rad.privat === true) return `<p>${esc(TEXT.beslutPrivat)}</p>`;
+  if (saknas(rad.beslut_text) && saknas(rad.svar_text)) return finnsInte;
+  // Källan: händelseradens tid och aktör. En rad som saknar någon av dem visar ingen text.
+  const { registrerad, aktor_typ: typ, aktor_namn: namn } = rad;
+  if (!(registrerad instanceof Date) || typeof typ !== 'string' || typeof namn !== 'string') return finnsInte;
+  const vilken =
+    rad.version === null ? `med hashen <code>${esc(rad.svar_hash.slice(0, 12))}</code>` : esc(rad.version);
+  return (
+    beslutsdel('Beslutet', rad.beslut_text, TEXT.beslutstextSaknas) +
+    beslutsdel('Svaret', rad.svar_text, TEXT.svarstextSaknas) +
+    `<p>Källa: beslutskön, beslut #${esc(rad.beslut_id)}, svarsversion ${vilken}, ` +
+    `registrerad ${esc(datumtid(registrerad))} av ${proveniens(typ, namn)}</p>`
+  );
+}
+
+/**
+ * AK 3 (Story 11.5) och Story 11.9 AK 1–3 och 5: varje kopplat beslut med kopplingens tid, sina behandlade
+ * svarsversioner och textblocket ur läsmodellens svarstexter (beslutstextblock). En version som registrerats
+ * på ärendet för ett beslut som inte är kopplat dit står under sitt nummer med «inte kopplat till ärendet»,
+ * med sitt textblock, så att ingen hämtad rad tappas. Med adresskontraktets mall länkar varje besluts nummer
+ * till Beslutsköns yta (beslutsrubrik); utan den står raden om länken en gång sist, i värdet och, när bara
+ * versioner för okopplade beslut finns, i det som ändå lästes. Ett anrop med två argument är detsamma som
+ * ett anrop med en tom lista och ingen mall.
+ */
+export function beslutLage(
+  beslut: readonly Kortbeslut[],
+  versioner: readonly Kortsvarsversion[],
+  texter: readonly Kortsvarstext[] = [],
+  mall: string | null = null,
+): Faltlage {
+  const textPer = new Map(texter.map((t) => [t.beslut_id, t]));
+  const block = (id: number, efter: string): string => {
+    const versionsrader = versioner
       .filter((v) => v.beslut_id === id)
       .map(svarsversionsrad)
       .join('');
+    return `${beslutsrubrik(id, efter, mall)}${versionsrader}${beslutstextblock(textPer.get(id))}`;
+  };
   const kopplade = new Set(beslut.map((b) => b.beslut_id));
-  const kopplat = beslut
-    .map(
-      (b) => `<p>beslut #${esc(b.beslut_id)} · kopplat ${esc(datumtid(b.kopplad))}</p>${versionerFor(b.beslut_id)}`,
-    )
-    .join('');
+  const kopplat = beslut.map((b) => block(b.beslut_id, `kopplat ${esc(datumtid(b.kopplad))}`)).join('');
   const okopplat = [...new Set(versioner.map((v) => v.beslut_id).filter((id) => !kopplade.has(id)))]
-    .map((id) => `<p>beslut #${esc(id)} · inte kopplat till ärendet (koppla_beslut)</p>${versionerFor(id)}`)
+    .map((id) => block(id, 'inte kopplat till ärendet (koppla_beslut)'))
     .join('');
-  // Raden om beslutens text och Davids svar står efter varje beslut som visas, kopplat eller inte (AK 3).
-  const beslutstext = `<p class=summering>${esc(TEXT.beslutstext)}</p>`;
-  if (beslut.length > 0) return varde(`${kopplat}${okopplat}${beslutstext}`);
-  return okopplat === '' ? tomt('inga', TEXT.beslut) : tomt('inga', TEXT.beslut, `${okopplat}${beslutstext}`);
+  // Raden om länken står en gång efter alla beslut som visas, kopplade eller inte, när mallen saknas (AK 2).
+  const lank = mall === null ? `<p class=summering>${esc(TEXT.beslutLankSaknas)}</p>` : '';
+  if (beslut.length > 0) return varde(`${kopplat}${okopplat}${lank}`);
+  return okopplat === '' ? tomt('inga', TEXT.beslut) : tomt('inga', TEXT.beslut, `${okopplat}${lank}`);
 }
 
 /**
@@ -1826,14 +1909,17 @@ export function handelsensDetaljer(
 // ---- Kortet -------------------------------------------------------------------------------------------
 
 /**
- * Underlaget: läsmodellen, CRM-uppslagets utfall, de nummer som beskrivningen och de synliga kommentarerna
- * nämner (i kanonisk form, ur sidans egen rendering), dokumentindexet som ärenderutten redan har hämtat
- * (Story 11.5) och de rader som ärenderutten redan bygger.
+ * Underlaget: läsmodellen, CRM-uppslagets utfall, adressmallen för besluten ur adresskontraktet (Story 11.9),
+ * de nummer som beskrivningen och de synliga kommentarerna nämner (i kanonisk form, ur sidans egen
+ * rendering), dokumentindexet som ärenderutten redan har hämtat (Story 11.5) och de rader som ärenderutten
+ * redan bygger.
  */
 export interface Kortunderlag {
   kort: Arendekort;
   crm: Crmsvar;
   crmLage: CrmLage | null | undefined;
+  /** beslutsmall ur adresskontraktets rutter; obligatoriskt, så att tsc fäller en anropare som glömmer det. */
+  beslutsmall: string | null;
   namnda: readonly string[];
   index: Dokumentindex;
   valv?: Valvlage;
@@ -1864,7 +1950,7 @@ export const FALTLAGE: { readonly [K in FaltId]: (u: Kortunderlag) => Faltlage }
   ursprung: (u) => ursprungLage(u.kort.arende, u.kort.handelser),
   beskrivning: (u) => beskrivningLage(u.kort.arende.description, u.rader.beskrivning),
   atagande: (u) => atagandeLage(u.kort.arende, u.kort.atagande, u.index, u.kort.befintliga),
-  beslut: (u) => beslutLage(u.kort.beslut, u.kort.svarsversioner),
+  beslut: (u) => beslutLage(u.kort.beslut, u.kort.svarsversioner, u.kort.svarstexter, u.beslutsmall),
   insatser: (u) => insatserLage(u.kort.insatser, u.index, u.kort.befintliga),
   dokument: (u) => dokumentLage(
     u.kort.arende, u.kort.kommentarer, u.kort.bilagor, u.rader.bilagor, u.index, u.valv ?? 'ansluten',
